@@ -9,7 +9,7 @@ import { History } from '../server/history.js';
 import { Reviews, REVIEW_FILE } from '../server/reviews.js';
 import { loadModel } from '../src/scene/loaders.js';
 import { resolveReview } from '../src/scene/review-selection.js';
-import type { ReviewAnchor, ReviewNote } from '../shared/types.js';
+import type { ReviewAnchor } from '../shared/types.js';
 const hash = (v: string) => 'sha256:' + createHash('sha256').update(v).digest('hex');
 const anchor: ReviewAnchor = { file: 'part.glb', sourceHash: hash('model-v1'), profile: 'studio-1/three-0.178.0/glb', meshKey: 'mesh/0', name: '外壳', kind: 'component', bounds: [10, 20, 30], units: 'mm' };
 const fields = { text: '检查安装孔位置', intent: 'hole', status: 'open', priority: 'important' } as const;

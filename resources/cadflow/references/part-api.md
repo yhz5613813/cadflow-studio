@@ -106,3 +106,33 @@ When the result must round-trip through model JSON, use `GraphSession`,
 [assembly-api.md](assembly-api.md) before wrapping a Solid as a Part.
 
 Ordinary part scripts can stay on `cad.Model`.
+
+### Replayable B-spline and NURBS faces
+
+Check that the active CadFlow runtime exposes `cad.make_bspline_surface_rface` and supports the requested keywords before calling it. If a required trim is unsupported, report the limitation. Never silently drop a trim or infer one from the part name or appearance.
+
+Supply local XYZ poles and optional positive, dimensionless weights in `[u][v]` order. Omit weights for non-rational nets. Each clamped, nonperiodic axis needs distinct increasing knots and integer multiplicities. End multiplicities equal degree + 1, and all multiplicities on that axis sum to pole count + degree + 1. Fit measured samples first. Never substitute the control polygon for the evaluated surface.
+
+When poles interpolate two design lengths, keep the endpoint dimensions in the grid. For a fixed positive interval count `n` and stations `j = 0 … n`, use `((n-j)*lower + j*upper)/n` with compatible lengths. Each endpoint then references only its own dimension and the inner stations retain both. A helper can return the point, row or grid. Preserve any independent controls, weights and nonlinear shaping. If a relevant pole appears in `designFeedback.parameterGaps`, check its source and the resulting surface before publishing. A traced grid may still require a plugin rebuild.
+
+Use `uv_outer=None` for the full knot rectangle or pass one simple polyline ring. Use `uv_holes=None` for no holes or pass a sequence of disjoint rings strictly inside the outer boundary. Each ring needs at least three distinct, fixed numeric `(u, v)` vertices in the original U and V knot intervals. Either winding works, and repeating the first vertex at the end is optional. Preserve source UV values without normalizing them to [0, 1]. Replay records store only supplied, nonempty trims. Missing keys use the defaults.
+
+Here `span` and `weight` remain editable. The UV vertices stay fixed as the 3D boundaries move.
+
+```python
+import cadflow as cad
+
+with cad.GraphSession() as session:
+    span = cad.var("span", 30, unit="mm")
+    weight = cad.var("weight", 1.2, unit="1")
+    face = cad.make_bspline_surface_rface(
+        [[(0, 0, 0), (0, 20, 0)], [(span, 0, 0), (span, 20, 5)]],
+        u_degree=1, v_degree=1, u_knots=[2, 8], v_knots=[10, 16],
+        u_mults=[2, 2], v_mults=[2, 2], weights=[[1, 1], [1, weight]],
+        uv_outer=[(2.5, 11), (7, 11), (7, 15), (3, 15)],
+        uv_holes=[[(4, 12), (6, 12), (5, 14)]],
+    )
+    cad.capture_result(value=face)
+```
+
+For adjacent patches with matching boundaries, use `cad.sew_faces_rshell` if available and publish a surface result. Recheck faces and seams after editing pole coordinates or weights.

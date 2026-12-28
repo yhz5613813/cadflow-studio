@@ -1,0 +1,12 @@
+.face-legend{display:flex;align-items:center;flex-wrap:wrap;gap:5px;font-size:12px;font-variant-numeric:tabular-nums;color:var(--wb-text);pointer-events:auto}
+.face-legend button,.face-key{display:inline-flex;align-items:center;gap:6px;font:inherit;color:inherit;white-space:nowrap}
+.face-legend button{border:1px solid var(--wb-line);border-radius:7px;padding:5px 8px;background:transparent;cursor:pointer}
+.face-legend button:disabled{opacity:.55;cursor:default}
+.face-legend button:is(:hover,[aria-pressed=true]):enabled{background:color-mix(in srgb,currentColor 7%,transparent);border-color:currentColor}
+.face-key>i,.face-legend button>i{width:10px;height:10px;flex:none;border-radius:3px}
+.face-preview{position:relative;height:clamp(220px,32vh,350px);border-radius:12px;overflow:hidden;border:1px solid var(--wb-line);margin:10px 0}
+.face-preview>.viewport{position:absolute;inset:0}
+.face-diff{position:absolute;left:50%;transform:translateX(-50%);bottom:14px;max-width:94%;width:max-content;justify-content:center;background:var(--card);padding:6px;border-radius:11px;box-shadow:var(--card-shadow);z-index:2}
+.face-diff output{padding:0 6px}
+.review-note[aria-current=true]{box-shadow:inset 2px 0 #364e60}
+.change-card .face-legend{margin-top:4px}

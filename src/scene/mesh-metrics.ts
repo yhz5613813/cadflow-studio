@@ -1,19 +1,22 @@
 import type { MeshMetrics } from '../../shared/measurements';
-export type MetricInput = { positions: Float64Array; indices: Uint32Array; matrix: number[] };
+import type { Lang } from '../../shared/i18n';
+/** `lang` is the frame's language: the worker has no frame URL, so its error messages follow this field (Chinese when absent). */
+export type MetricInput = { positions: Float64Array; indices: Uint32Array; matrix: number[]; lang?: Lang };
 // The worker owns copies of geometry buffers. Exact coordinate welding merges
 // duplicated seam vertices, without rounding away small real holes or gaps.
 export function measureMesh(input: MetricInput): MeshMetrics {
   const { positions, indices, matrix: m } = input, triangles = indices.length / 3;
-  if (!Number.isSafeInteger(triangles) || !triangles || triangles > 250000 || positions.length % 3 || positions.length > 4500000) throw new Error('请选择不超过 25 万个三角面的单个部件或面');
-  if (m.length !== 16 || m.some(n => !Number.isFinite(n)) || m[3] !== 0 || m[7] !== 0 || m[11] !== 0 || m[15] !== 1) throw new Error('测量变换无效');
+  const tr = (zh: string, en: string) => input.lang === 'en' ? en : zh;
+  if (!Number.isSafeInteger(triangles) || !triangles || triangles > 250000 || positions.length % 3 || positions.length > 4500000) throw new Error(tr('请选择不超过 25 万个三角面的单个部件或面', 'Select a single part or face with at most 250,000 triangles'));
+  if (m.length !== 16 || m.some(n => !Number.isFinite(n)) || m[3] !== 0 || m[7] !== 0 || m[11] !== 0 || m[15] !== 1) throw new Error(tr('测量变换无效', 'Invalid measurement transform'));
   const coordinates: number[][] = [], weld = new Map<string, number>(), remap = new Map<number, number>();
   const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
   const vertex = (index: number) => {
-    if (index >= positions.length / 3) throw new Error('三角面引用越界');
+    if (index >= positions.length / 3) throw new Error(tr('三角面引用越界', 'Triangle index out of range'));
     if (remap.has(index)) return remap.get(index)!;
     const x = positions[index * 3], y = positions[index * 3 + 1], z = positions[index * 3 + 2];
     const p = [m[0] * x + m[4] * y + m[8] * z + m[12], m[1] * x + m[5] * y + m[9] * z + m[13], m[2] * x + m[6] * y + m[10] * z + m[14]];
-    if (p.some(n => !Number.isFinite(n) || Math.abs(n) > 1e12)) throw new Error('模型包含无效或过大的坐标');
+    if (p.some(n => !Number.isFinite(n) || Math.abs(n) > 1e12)) throw new Error(tr('模型包含无效或过大的坐标', 'Model has invalid or oversized coordinates'));
     const key = p.join(','), existing = weld.get(key);
     if (existing !== undefined) { remap.set(index, existing); return existing; }
     const id = coordinates.length; coordinates.push(p); weld.set(key, id); remap.set(index, id);
@@ -65,6 +68,6 @@ export function measureMesh(input: MetricInput): MeshMetrics {
     if (visited.size !== new Set(fan).size) nonManifoldVertices++;
   }
   const closed = ![boundaryEdges, nonManifoldEdges, orientationConflicts, nonManifoldVertices, degenerateTriangles, duplicateTriangles].some(Boolean);
-  if (![surfaceArea, volume].every(Number.isFinite)) throw new Error('模型数值超出测量范围');
+  if (![surfaceArea, volume].every(Number.isFinite)) throw new Error(tr('模型数值超出测量范围', 'Model values exceed the measurable range'));
   return { method: 'triangle-mesh-v1', triangles, vertices: count, components: new Set(Array.from(parent, (_, i) => find(i))).size, min, max, size: max.map((n, i) => n - min[i]), surfaceArea, signedVolume: closed ? volume : null, boundaryEdges, nonManifoldEdges, orientationConflicts, nonManifoldVertices, degenerateTriangles, duplicateTriangles };
 }

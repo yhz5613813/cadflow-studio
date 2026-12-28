@@ -1,0 +1,8 @@
+.thermal-power-plot{width:100%;max-height:210px;touch-action:none;color:var(--embed-muted,#666);display:block}
+.thermal-power-plot circle{cursor:grab;touch-action:none}
+.thermal-power-plot circle:focus-visible{stroke:currentColor;stroke-width:3;outline:none}
+.thermal-curve-table{display:grid;gap:6px}
+.thermal-curve-table>div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px;align-items:end}
+.thermal-condition-title{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;font-weight:500;color:var(--embed-text,#303030)}
+.studio .thermal-legend-chip{display:inline-block;max-width:160px;height:22px;padding:0 8px;line-height:20px;overflow:hidden;text-overflow:ellipsis;border-left-width:3px;cursor:pointer}
+.thermal-legend-chip.active{color:var(--embed-text,#303030);background:var(--embed-active,#e9edf3)}

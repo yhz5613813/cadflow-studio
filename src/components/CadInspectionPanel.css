@@ -18,8 +18,12 @@
 .cad-inspection-panel dt{color:#6b756d}.cad-inspection-panel dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .cad-check-ok{color:#2d6550;font-size:12px}.cad-check-warning{color:#8c632d;background:#fbf7ed;padding:8px 11px;border-radius:6px;overflow-wrap:anywhere}
 .cad-inspection-log,.cad-inspection-bodies{margin:12px 0}.cad-inspection-panel summary{cursor:pointer;color:#68746b;padding:6px 0}
-.cad-inspection-log pre{white-space:pre-wrap;max-height:180px;overflow:auto;background:#f5f6f3;padding:12px;font-size:11px}
+.cad-inspection-log pre{white-space:pre-wrap;max-height:180px;overflow:auto;background:#f5f6f3;padding:12px;font-size:12px}
 .cad-material-difference{margin:18px 0;padding:16px;border:1px solid #dfe4df;border-radius:9px}
 .cad-material-difference dl{display:grid;grid-template-columns:1fr 1fr;gap:0 24px}
 .cad-table-scroll{overflow-x:auto}.cad-table-scroll table{width:100%;border-collapse:collapse;font-size:12px}.cad-table-scroll th,.cad-table-scroll td{padding:8px;border-bottom:1px solid #e2e5e1;text-align:left;white-space:nowrap}
 @media(max-width:760px){.cad-inspection-inputs,.cad-property-columns.compared{grid-template-columns:1fr}.cad-inspection-heading{align-items:stretch;flex-direction:column;gap:0}.cad-inspection-heading select{max-width:none}.cad-material-difference dl{grid-template-columns:1fr}}
+.cad-local-checks>div{max-height:240px;overflow:auto}
+.cad-local-checks article{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;padding:10px 0;border-top:1px solid color-mix(in srgb,currentColor 10%,transparent);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.cad-local-checks article span{grid-column:1/-1;opacity:.8}
+.cad-local-checks article b{margin:0;padding:0;font-weight:500}

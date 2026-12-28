@@ -1,42 +1,78 @@
-import { useEffect, useRef, useState } from 'react';
-import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import type { ThermalRun } from '../../shared/thermal';
+import {useEffect,useRef,useState} from 'react';
+import type {MutableRefObject} from 'react';
+import type {ThermalManifest,ThermalRun} from '../../shared/thermal';
+import {StageCard,StageScale} from './Stage';
+import {tr} from '../../shared/i18n';
+import {ThermalScene,type ThermalPose} from './ThermalScene';
 
-export const thermalFileUrl=(project:string,run:string,file:string)=>`/api/projects/${project}/thermal/${run}/file?path=${encodeURIComponent(file)}`;
-export function ThermalViewer({projectId,run}:{projectId:string;run:ThermalRun}) {
-  const host=useRef<HTMLDivElement>(null), update=useRef<(frame:number)=>void>(()=>{});
-  const [frame,setFrame]=useState(0),[error,setError]=useState(''),[ready,setReady]=useState(false);
-  const result=run.result!.result;
+export const thermalFileUrl=(project:string,run:string,file:string)=>'api/projects/'+project+'/thermal/'+run+'/file?path='+encodeURIComponent(file);
+function fieldHistory(run:ThermalRun):ThermalManifest['result']|undefined {
+  if(run.result)return run.result.result;
+  const preview=run.preview;if(!preview)return;
+  return {analysis_mode:preview.analysis_mode,vertices:preview.vertices,frames:preview.frames.length,
+    times_s:preview.frames.map(row=>row.time_s),stats:preview.frames,
+    minimum_C:Math.min(...preview.frames.map(row=>row.minimum_C)),maximum_C:Math.max(...preview.frames.map(row=>row.maximum_C)),summary:{}};
+}
+
+export function ThermalViewer({projectId,run,pose}:{projectId:string;run:ThermalRun;pose?:MutableRefObject<ThermalPose|null>}) {
+  const cached=useRef<{url:string;values:Float32Array}|undefined>(undefined);
+  const [surface,setSurface]=useState<{points:number[];faces:number[]}|null>(null);
+  const [field,setField]=useState<{values:Float32Array;min:number;max:number}>();
+  const [frame,setFrame]=useState(0),[follow,setFollow]=useState(true),[error,setError]=useState('');
+  const [display,setDisplay]=useState<{frame:number;min:number;max:number}|null>(null);
+  const result=fieldHistory(run),live=!run.result,base='api/projects/'+projectId+'/thermal/'+run.id;
+  const count=result?.frames||0,vertices=result?.vertices||0,min=result?.minimum_C||0,max=result?.maximum_C||0;
+  const selected=Math.min(frame,Math.max(0,count-1));
+  const fieldURL=live?base+'/preview/'+selected:thermalFileUrl(projectId,run.id,'job/surface.bin');
   useEffect(()=>{
-    const abort=new AbortController();let disposed=false,cleanup=()=>{};setError('');setReady(false);setFrame(0);
+    const abort=new AbortController();setSurface(null);setDisplay(null);setError('');cached.current=undefined;
+    void fetch(base+'/geometry',{signal:abort.signal}).then(async response=>{
+      if(!response.ok)throw new Error(tr('仿真表面读取失败','Failed to load the simulation surface'));const value=await response.json();
+      if(!abort.signal.aborted)setSurface(value);
+    }).catch(reason=>{if(!abort.signal.aborted)setError((reason as Error).message);});
+    return()=>abort.abort();
+  },[base,vertices]);
+  useEffect(()=>{if(follow&&count)setFrame(count-1);},[follow,count]);
+  useEffect(()=>{
+    if(!surface||!count)return;const abort=new AbortController();
     async function load(){
-      const [surfaceResponse,valuesResponse]=await Promise.all(['model/display.json','job/surface.bin'].map(file=>fetch(thermalFileUrl(projectId,run.id,file),{signal:abort.signal})));
-      if(!surfaceResponse.ok||!valuesResponse.ok)throw new Error('温度场文件读取失败');
-      const surface=await surfaceResponse.json() as {points:number[];faces:number[]};const buffer=await valuesResponse.arrayBuffer();
-      if(disposed)return;
-      const values=new Float32Array(buffer),vertices=surface.points.length/3;
-      if(vertices!==result.vertices||values.length!==vertices*result.frames)throw new Error('温度场与几何顶点数量不一致');
-      const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(surface.points,3));geometry.setIndex(surface.faces);geometry.computeVertexNormals();geometry.computeBoundingBox();
-      const colors=new Float32Array(vertices*3);geometry.setAttribute('color',new THREE.BufferAttribute(colors,3));
-      const material=new THREE.MeshBasicMaterial({vertexColors:true,side:THREE.DoubleSide});
-      const mesh=new THREE.Mesh(geometry,material),scene=new THREE.Scene();scene.background=new THREE.Color('#171b22');scene.add(mesh);
-      const bounds=geometry.boundingBox!,center=bounds.getCenter(new THREE.Vector3()),span=Math.max(bounds.getSize(new THREE.Vector3()).length(),1e-6);
-      const camera=new THREE.PerspectiveCamera(40,1,span/10000,span*100);camera.up.set(0,0,1);camera.position.copy(center).add(new THREE.Vector3(span,-span,span*.8));
-      const renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));host.current!.appendChild(renderer.domElement);
-      const controls=new OrbitControls(camera,renderer.domElement);controls.target.copy(center);controls.update();
-      const color=new THREE.Color(),low=result.minimum_C,range=Math.max(result.maximum_C-low,1e-8);
-      update.current=(index)=>{for(let i=0;i<vertices;i++){const ratio=Math.max(0,Math.min(1,(values[index*vertices+i]-low)/range));color.setHSL((1-ratio)*.66,1,.5);color.toArray(colors,i*3);}geometry.attributes.color.needsUpdate=true;renderer.render(scene,camera);};
-      const render=()=>renderer.render(scene,camera);controls.addEventListener('change',render);
-      const resize=new ResizeObserver(()=>{if(!host.current)return;const w=host.current.clientWidth,h=host.current.clientHeight;renderer.setSize(w,h);camera.aspect=w/Math.max(1,h);camera.updateProjectionMatrix();render();});resize.observe(host.current!);
-      update.current(result.frames-1);setFrame(result.frames-1);setReady(true);
-      cleanup=()=>{resize.disconnect();controls.dispose();geometry.dispose();material.dispose();renderer.dispose();renderer.domElement.remove();};
+      let values=cached.current?.url===fieldURL?cached.current.values:undefined;
+      if(!values){
+        const response=await fetch(fieldURL,{signal:abort.signal});
+        if(!response.ok)throw new Error(tr('温度帧读取失败，正在保留上一次可见结果','Failed to load the temperature frame; keeping the last visible result'));
+        const bytes=await response.arrayBuffer();if(bytes.byteLength%4!==0)throw new Error(tr('温度帧长度无效','Invalid temperature frame length'));
+        values=new Float32Array(bytes);
+        if(values.length!==vertices*(live?1:count)||!values.every(Number.isFinite))throw new Error(tr('温度场与几何顶点数量不一致','Temperature field and geometry vertex counts differ'));
+        if(abort.signal.aborted)return;cached.current={url:fieldURL,values};
+      }
+      if(abort.signal.aborted)return;
+      const start=(live?0:selected)*vertices;setField({values:values.subarray(start,start+vertices),min,max});
+      setDisplay({frame:selected,min,max});setError('');
     }
-    void load().catch(e=>{if(!disposed)setError((e as Error).message);});
-    return()=>{disposed=true;abort.abort();cleanup();update.current=()=>{};};
-  },[projectId,run.id]);
-  useEffect(()=>{if(ready)update.current(frame);},[frame,ready]);
-  const min=result.minimum_C,max=result.maximum_C,span=Math.max(1e-6,max-min),time=Math.max(1,result.times_s.at(-1)||1);
-  const line=(key:'minimum_C'|'maximum_C'|'average_C')=>result.stats.map((row,i)=>`${30+result.times_s[i]/time*560},${115-(row[key]-min)/span*95}`).join(' ');
-  return <section className="thermal-view"><div className="thermal-canvas" ref={host}/>{error&&<p role="alert" className="form-error">{error}</p>}{!ready&&!error&&<p>正在加载真实温度场…</p>}<div className="thermal-legend"><span>{result.minimum_C.toFixed(2)} °C</span><i/><span>{result.maximum_C.toFixed(2)} °C</span></div><label>{result.analysis_mode==='steady'?(frame===0?'初始状态（未求稳态）':'稳态解'): `时刻 ${result.times_s[frame]?.toFixed(1)} s`}<input aria-label="温度场时刻" type="range" min={0} max={result.frames-1} step={1} value={frame} disabled={!ready} onChange={e=>setFrame(Number(e.target.value))}/></label><small>全时段统一色标 · 拖动旋转，滚轮缩放 · 仿真表面网格，原始 XYZ 坐标</small>{result.analysis_mode==='steady'?<p>稳态结果保留初始状态和稳态解两帧，不代表升温过程。</p>:<><svg viewBox="0 0 620 145" role="img" aria-label="温度随时间变化曲线" style={{width:'100%',maxHeight:180}}><path d="M30 15V115H590" fill="none" stroke="#596273"/>{(['minimum_C','average_C','maximum_C'] as const).map((key,i)=><polyline key={key} points={line(key)} fill="none" stroke={['#6aaaff','#72d6c2','#ffb56a'][i]} strokeWidth={2}/>)}<text x={30} y={137} fill="#aeb7c6" fontSize={11}>0 s</text><text x={555} y={137} fill="#aeb7c6" fontSize={11}>{time} s</text></svg><small>蓝：最低温度 · 绿：体积平均温度 · 橙：最高温度。仅连接实际保存帧。</small></>}</section>;
+    void load().catch(reason=>{if(!abort.signal.aborted)setError((reason as Error).message);});
+    return()=>abort.abort();
+  },[fieldURL,selected,surface,live,count,vertices,min,max]);
+  if(!result)return null;
+  const shown=display?.frame??selected,low=display?.min??min,high=display?.max??max;
+  const span=Math.max(1e-6,max-min),time=Math.max(1,result.times_s.at(-1)||1);
+  const line=(key:'minimum_C'|'maximum_C'|'average_C')=>result.stats.map((row,i)=>[30+result.times_s[i]/time*560,115-(row[key]-min)/span*95].join(',')).join(' ');
+  return <section className="thermal-view ui-stack">
+    {surface?<ThermalScene identity={base+':'+vertices} sourceHash={run.sourceHash} surface={surface} field={field} pose={pose} disabled onError={setError}/>:<p className="ui-hint">{tr('正在加载热表面…','Loading thermal surface…')}</p>}
+    {error&&<p role="alert" className="form-error">{error}</p>}
+    {!display&&!error&&<p className="ui-hint">{tr('正在加载温度场…','Loading temperature field…')}</p>}
+    <StageCard title={tr('温度场','Temperature field')} aside={<span className="field-meta">{result.analysis_mode==='steady'?(shown===0?tr('初始状态','Initial state'):tr('稳态解','Steady-state solution')):`${result.times_s[shown]?.toFixed(1)} s`}</span>}>
+      <StageScale low={`${low.toFixed(2)} °C`} high={`${high.toFixed(2)} °C`}/>
+      {count>1&&<input aria-label={tr('温度场时刻','Temperature field time')} type="range" min={0} max={count-1} step={1} value={selected} disabled={!surface} onChange={event=>{setFollow(false);setFrame(Number(event.target.value));}}/>}
+    </StageCard>
+    {live&&<label className="ui-check"><input type="checkbox" checked={follow} onChange={event=>setFollow(event.target.checked)}/>{tr('自动跟随最新温度帧','Follow the latest temperature frame')}</label>}
+    {live&&<p className="ui-hint">{tr('色标随温度范围更新','Color scale updates with the temperature range')}</p>}
+    {result.analysis_mode==='steady'?<p className="ui-hint">{tr('稳态两帧不代表升温过程','The two steady-state frames do not represent a heating process')}</p>:<>
+      <svg viewBox="0 0 620 155" role="img" aria-label={tr('温度随时间变化曲线','Temperature vs. time curve')} style={{width:'100%',maxHeight:180}}>
+        <path d="M30 15V115H590" fill="none" stroke="#596273"/>
+        {(['minimum_C','average_C','maximum_C'] as const).map((key,i)=><polyline key={key} points={line(key)} fill="none" stroke={['#6aaaff','#72d6c2','#ffb56a'][i]} strokeWidth={2}/>)}
+        <text x={30} y={146} fill="currentColor" fontSize={23}>0 s</text><text x={590} textAnchor="end" y={146} fill="currentColor" fontSize={23}>{time} s</text>
+      </svg>
+      <p className="ui-hint">{tr('蓝 最低 · 绿 体积平均 · 橙 最高','Blue minimum · green volume average · orange maximum')}</p>
+    </>}
+  </section>;
 }

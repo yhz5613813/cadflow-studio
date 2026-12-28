@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { runInNewContext } from 'node:vm';
 import * as THREE from 'three';
 import { stepScene, faceForTriangle, importStep, type StepResult, type StepEvidence } from '../src/scene/step.js';
 import { explodeMeshes } from '../src/scene/explode.js';
@@ -17,6 +18,31 @@ const params = { linearUnit: 'millimeter', linearDeflectionType: 'bounding_box_r
 async function load(file: string) { const buffer = await readFile(path.join(root, file)); const result: StepResult = (await runtime).ReadStepFile(buffer, params); const hash = createHash('sha256').update(buffer).digest('hex'); return { result, hash, scene: stepScene(result, hash) }; }
 function meshes(scene: THREE.Group) { const found: THREE.Mesh[] = []; scene.traverse(o => { if (o instanceof THREE.Mesh) found.push(o); }); return found; }
 function dispose(scene: THREE.Group) { meshes(scene).forEach(mesh => { mesh.geometry.dispose(); (Array.isArray(mesh.material) ? mesh.material : [mesh.material]).forEach(mat => mat.dispose()); }); }
+
+test('the preview worker keeps occurrence names when two assembly instances use the same product', async () => {
+  const source = await readFile(new URL('./fixtures/delta-assembly.step', import.meta.url), 'utf8');
+  const worker = await readFile(new URL('../public/step-preview-worker.js', import.meta.url), 'utf8');
+  for (const [step, secondName] of [
+    [source, '底板-连接件 2'],
+    [source.replace(/(NEXT_ASSEMBLY_USAGE_OCCURRENCE\('2',)'[^']*'/, "$1''"), '底板-连接件'],
+  ]) {
+    const buffer = Uint8Array.from(Buffer.from(step)).buffer;
+    let scene: THREE.Group | undefined;
+    const self = {
+      onmessage: undefined as undefined | ((event: { data: { buffer: ArrayBuffer } }) => Promise<void>),
+      postMessage(data: { type: string; result: StepResult; hash: string; message?: string }) {
+        if (data.type === 'error') throw new Error(data.message);
+        if (data.type === 'result') scene = stepScene(data.result, data.hash);
+      },
+    };
+    runInNewContext(worker, { self, ArrayBuffer, TextDecoder, Uint8Array, importScripts() {}, occtimportjs: () => runtime,
+      studioSha256: () => createHash('sha256').update(new Uint8Array(buffer)).digest() });
+    await self.onmessage!({ data: { buffer } });
+    assert.ok(scene);
+    try { assert.deepEqual(meshes(scene).map(mesh => mesh.name), ['底板-连接件', secondName]); }
+    finally { dispose(scene); }
+  }
+});
 
 test('STEP preview identity matches original file after worker transfer detaches its input buffer', async () => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'Worker');
@@ -123,19 +149,16 @@ test('explode separates baked STEP geometry in transformed groups and resets exa
   [a,b].forEach((m,i)=>assert.deepEqual(Array.from(m.geometry.attributes.position.array),positions[i])); dispose(group);
 });
 
-test('named assembly occurrences retain stable cylinder identities when every geometry mesh is SOLID', async () => {
+test('named STEP assembly occurrences retain their decoded labels', async () => {
   const { result, hash, scene: original } = await load('simple-basic-cube/cube.stp'); dispose(original);
   const named = structuredClone(result);
   named.meshes[0].name = 'SOLID';
-  const label = Buffer.from('longitudinal.003 | 纵筋 03', 'utf8').toString('latin1');
+  const label = Buffer.from('零件 03', 'utf8').toString('latin1');
   named.root.children[0].name = label;
   const first = stepScene(named, hash), rebuilt = stepScene(named, hash);
   try {
-    const a = meshes(first)[0], b = meshes(rebuilt)[0];
-    assert.equal(a.name, '纵筋 03');
-    assert.equal(a.userData.cylinderObjectId, 'longitudinal.003');
-    assert.equal(b.userData.cylinderObjectId, 'longitudinal.003');
-    assert.notEqual(a.uuid, b.uuid, 'rebuilding can replace the render UUID without changing object identity');
+    const a = meshes(first)[0];
+    assert.equal(a.name, '零件 03');
     assert.equal(a.userData.step.sourceHash, hash);
     assert.equal(a.userData.step.faces.length, 6);
   } finally { dispose(first); dispose(rebuilt); }

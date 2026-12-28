@@ -2,3 +2,5 @@
 *.step -text -diff
 *.stp -text -diff
 *.brep -text -diff
+# Pinned internal source and notices are verified byte for byte.
+resources/catpart/** -text

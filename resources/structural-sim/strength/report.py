@@ -12,12 +12,12 @@ from reportlab.lib import colors
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
-from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfbase.ttfonts import TTFont, TTFError
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak, Image, KeepTogether
 from reportlab.platypus.tableofcontents import TableOfContents
 
 from .report_data import REPORT_VERSION, read_json, report_evidence
-from .report_figures import create_figures, comparison_figure, hotspot_components
+from .report_figures import create_figures, comparison_figure, hotspot_components, chinese_fonts, ReportFontError
 from .store import write_json
 from .result_catalog import FIELDS
 from .report_locale import report_text, URL, STATUS as EXPORT_STATUS
@@ -35,22 +35,16 @@ WIDTH = 479.28
 
 
 def font_name(bold=False):
-    if bold:
-        if 'StudioCNBold' in pdfmetrics.getRegisteredFontNames():
-            return 'StudioCNBold'
-        for candidate in ['C:/Windows/Fonts/msyhbd.ttc',
-                          '/usr/share/fonts/truetype/noto/NotoSansSC-Bold.ttf',
-                          '/usr/share/fonts/truetype/noto/NotoSerifSC-Bold.ttf']:
-            if Path(candidate).exists():
-                pdfmetrics.registerFont(TTFont('StudioCNBold', candidate, subfontIndex=0))
-                return 'StudioCNBold'
-        raise RuntimeError('报告标题缺少中文粗体字体，请安装微软雅黑粗体或 Noto Sans SC Bold。')
-    if 'StudioCN' in pdfmetrics.getRegisteredFontNames():
-        return 'StudioCN'
-    path = Path('C:/Windows/Fonts/simsun.ttc')
-    if path.exists():
-        pdfmetrics.registerFont(TTFont('StudioCN', str(path), subfontIndex=0))
-        return 'StudioCN'
+    name = 'StudioCNBold' if bold else 'StudioCN'
+    if name in pdfmetrics.getRegisteredFontNames():
+        return name
+    for path in chinese_fonts(bold):
+        if path.is_file():
+            try:
+                pdfmetrics.registerFont(TTFont(name, str(path), subfontIndex=0))
+                return name
+            except TTFError:
+                continue  # Some OpenType collections are supported only by Pillow.
     if 'STSong-Light' not in pdfmetrics.getRegisteredFontNames():
         pdfmetrics.registerFont(UnicodeCIDFont('STSong-Light'))
     return 'STSong-Light'
@@ -457,9 +451,13 @@ def make_report(folder,s,display,model_folder,*,archive=True,comparisons=()):
     folder=Path(folder)
     evidence=report_evidence(folder,s)
     contact=read_json(folder/'contact.json') if s.get('contact') else None
-    figures=create_figures(folder,display,s,evidence,contact)
     write_json(folder/'report-evidence.json',evidence)
-    build_pdf(folder/'report.pdf',folder,s,evidence,figures,comparisons)
+    try:
+        figures=create_figures(folder,display,s,evidence,contact)
+        build_pdf(folder/'report.pdf',folder,s,evidence,figures,comparisons)
+    except ReportFontError as error:
+        s['report_error']=str(error)
+        write_json(folder/'summary.json',s)
     write_metrics(folder,s,evidence)
     if archive:archive_result(folder,model_folder)
     return evidence

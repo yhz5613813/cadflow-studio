@@ -1,9 +1,9 @@
-"""Inspect STEP geometry with the bundled SimpleCADAPI and its OCCT kernel.
+"""Inspect STEP geometry with the bundled cadflow and its OCCT kernel.
 
-The SDK supplies material union, geometric properties and directional material
-differences. This adapter normalizes STEP units, checks whether material values
+The SDK supplies material unions and geometric properties. This adapter uses
+OCCT for directional cuts, normalizes STEP units, checks whether material values
 are usable, and exposes a small file-based contract to CAStudio. SDK license and
-copyright notices remain in resources/simplecadapi and THIRD_PARTY_NOTICES.md.
+copyright notices remain in resources/cadflow-wheel and THIRD_PARTY_NOTICES.md.
 """
 from __future__ import annotations
 
@@ -18,25 +18,26 @@ import shutil
 import sys
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "simplecadapi" / "src"))
 
 from OCP.BRep import BRep_Builder, BRep_Tool
+from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+from OCP.BRepGProp import BRepGProp
+from OCP.GProp import GProp_GProps
 from OCP.BRepBndLib import BRepBndLib
 from OCP.BRepCheck import BRepCheck_Analyzer
 from OCP.Bnd import Bnd_Box
 from OCP.IFSelect import IFSelect_RetDone
-from OCP.STEPControl import STEPControl_Reader
+from OCP.STEPControl import STEPControl_Reader, STEPControl_Writer, STEPControl_AsIs
 from OCP.TColStd import TColStd_SequenceOfAsciiString
 from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE, TopAbs_SHELL, TopAbs_SOLID, TopAbs_VERTEX
 from OCP.TopExp import TopExp
 from OCP.TopTools import TopTools_IndexedMapOfShape
 from OCP.TopoDS import TopoDS_Compound
-from simplecadapi.inspect.brep import (
+from cadflow.inspect.brep import (
     compare_global_properties_rdescriptor,
-    compare_material_rdescriptor,
     index_shape_rbrepmodel,
 )
-from simplecadapi.inspect.brep.io import measure_shape_mass_rtuple
+from cadflow.inspect.brep.io import measure_shape_mass_rtuple
 
 
 def disk_path(value: str | Path) -> Path:
@@ -90,10 +91,18 @@ def _all_topology_is_solid(model):
                for kind in (TopAbs_FACE, TopAbs_EDGE, TopAbs_VERTEX))
 
 
+def _volume_properties(shape):
+    props = GProp_GProps()
+    error = _finite(BRepGProp.VolumeProperties_s(shape, props, 1e-12))
+    if not 0 <= error <= 1e-10:
+        raise ValueError("Volume integration did not converge")
+    return _finite(props.Mass()), props.CentreOfMass().Coord(), error
+
+
 def _body_record(model, index, body):
     valid, closed = bool(BRepCheck_Analyzer(body).IsValid()), _closed(body)
     descriptor = model.describe_entity(f"body:{index}")
-    volume, center = measure_shape_mass_rtuple(body, "volume")
+    volume, center, _ = _volume_properties(body)
     area, _ = measure_shape_mass_rtuple(body, "area")
     usable = valid and closed and math.isfinite(volume) and volume > 0
     return {
@@ -143,7 +152,7 @@ def summarize_model(model, *, units_confirmed=True):
         if (not BRepCheck_Analyzer(material).IsValid() or not merged_bodies
                 or any(not _closed(body) for body in merged_bodies)):
             raise ValueError("Material union is not a valid closed solid set")
-        volume = _finite(summary["volume"])
+        volume, center, error = _volume_properties(material)
         raw = result["raw_solid_volume_sum_mm3"]
         tolerance = max(abs(raw), 1.0) * 1e-8
         if volume <= 0 or volume > raw + tolerance or volume < max(b["volume_mm3"] for b in bodies) - tolerance:
@@ -152,7 +161,7 @@ def summarize_model(model, *, units_confirmed=True):
                       overlap_volume_mm3=max(0.0, raw - volume),
                       surface_area_mm2=_finite(summary["surface_area"]),
                       surface_area_basis="material-union",
-                      centroid_mm=_vector(summary["centroid"]),
+                      centroid_mm=_vector(center), volume_relative_error=error,
                       material_solid_count=int(summary["material_body_count"]))
     except Exception as error:
         print(f"CAD material validation failed: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
@@ -181,8 +190,30 @@ def load_step(source: str | Path):
              "input_units": input_units}, model)
 
 
+def _cut_material(left, right, destination):
+    cut = BRepAlgoAPI_Cut(left, right)
+    if not cut.IsDone() or not BRepCheck_Analyzer(cut.Shape()).IsValid():
+        raise ValueError("Invalid material cut")
+    shape = cut.Shape()
+    solids = _shapes(shape, TopAbs_SOLID)
+    if not solids:
+        if _shapes(shape, TopAbs_FACE):
+            raise ValueError("Non-solid material cut")
+        return 0.0, 0.0
+    if not all(_closed(solid) for solid in solids):
+        raise ValueError("Open material cut")
+    volume, _, error = _volume_properties(shape)
+    if volume <= 0:
+        raise ValueError("Non-positive material cut")
+    writer = STEPControl_Writer()
+    if writer.Transfer(shape, STEPControl_AsIs) != IFSelect_RetDone or writer.Write(str(destination)) != IFSelect_RetDone:
+        raise ValueError("Failed to export material cut")
+    return volume, error
+
+
 def compare_models(baseline, current, baseline_summary, current_summary, output):
     result = {"status": "unavailable", "missing_volume_mm3": None,
+              "missing_bbox_mm": None, "excess_bbox_mm": None,
               "excess_volume_mm3": None, "volume_delta_mm3": None,
               "centroid_distance_mm": None, "boolean_valid": False,
               "volume_balance_valid": False, "exported_files": {},
@@ -192,40 +223,47 @@ def compare_models(baseline, current, baseline_summary, current_summary, output)
         return result
     temporary = tempfile.mkdtemp(prefix="castudio-cad-diff-")
     try:
-        # The SDK owns directional cuts and exports; a short staging directory
-        # avoids native STEP writer path limits. Publish only validated outputs.
+        # CadFlow 76b1045 uses fixed integration for cuts. Thin curved walls
+        # need the same adaptive quadrature for both operands and both cuts.
         global_difference = compare_global_properties_rdescriptor(baseline, current)
-        difference = compare_material_rdescriptor(baseline, current, output_directory=temporary)
-        if not difference["boolean_result_valid"] or not difference["volume_balance"]["valid"]:
+        before, after = baseline._material_union(), current._material_union()
+        staged = Path(temporary)
+        missing, em = _cut_material(before, after, staged / "missing_material.step")
+        excess, ee = _cut_material(after, before, staged / "excess_material.step")
+        initial = baseline_summary["material_volume_mm3"]
+        final = current_summary["material_volume_mm3"]
+        delta = final - initial
+        balance = abs(excess - missing - delta)
+        tolerance = max(initial, final, 1.0) * 1e-9
+        if balance > tolerance:
             raise ValueError("Directional material difference failed validity/balance checks")
         result.update(status="succeeded", boolean_valid=True, volume_balance_valid=True,
-                      missing_volume_mm3=_finite(difference["missing_material"]["volume"]),
-                      excess_volume_mm3=_finite(difference["excess_material"]["volume"]),
-                      volume_delta_mm3=-_finite(difference["volume_balance"]["expected_target_minus_current"]),
-                      centroid_distance_mm=_finite(global_difference["centroid"]["distance"]),
+                      missing_volume_mm3=missing, excess_volume_mm3=excess, volume_delta_mm3=delta,
+                      centroid_distance_mm=math.dist(baseline_summary["centroid_mm"], current_summary["centroid_mm"]),
                       surface_area_delta_mm2=_finite(global_difference["surface_area"]["absolute_delta"]),
                       bbox_size_delta_mm=_vector(global_difference["bounding_box"]["size_delta"]),
-                      volume_integration=difference["volume_integration"],
-                      volume_balance_error_mm3=_finite(difference["volume_balance"]["absolute_error"]),
-                      volume_balance_tolerance_mm3=_finite(difference["volume_balance"]["tolerance"]))
+                      volume_integration={"method": "adaptive_gauss", "maximum_estimated_relative_error":
+                                          max(em, ee, baseline_summary["volume_relative_error"], current_summary["volume_relative_error"])},
+                      volume_balance_error_mm3=balance, volume_balance_tolerance_mm3=tolerance)
         exports = []
-        for key in ("missing_material", "excess_material"):
-            generated = difference["exported_files"].get(key)
-            if generated:
+        bounds = {}
+        for direction, expected_volume in (("missing", missing), ("excess", excess)):
+            if expected_volume:
+                key = direction + "_material"
                 name = key + ".step"
+                generated = staged / name
                 # Validate the exact file the viewer will consume, including
                 # units and material union after STEP translation.
                 exported_metadata, exported_model = load_step(generated)
                 exported_summary = summarize_model(exported_model, units_confirmed=bool(exported_metadata["input_units"]))
-                expected_volume = difference[key]["volume"]
                 actual_volume = exported_summary["material_volume_mm3"]
                 if not exported_summary["material_valid"] or actual_volume is None:
                     raise ValueError("Difference STEP lost valid material on reimport")
                 relative_error = abs(actual_volume - expected_volume) / max(abs(expected_volume), 1.0)
                 if relative_error > 1e-9:
                     raise ValueError("Difference STEP material volume changed on reimport")
-                # Never return a local absolute path from the SDK descriptor.
-                data = Path(generated).read_bytes()
+                bounds[direction + "_bbox_mm"] = exported_summary["bbox_mm"]
+                data = generated.read_bytes()
                 exports.append((name, data))
                 result["exported_files"][key] = name
                 result["artifact_sha256"][name] = hashlib.sha256(data).hexdigest()
@@ -234,6 +272,7 @@ def compare_models(baseline, current, baseline_summary, current_summary, output)
                     "relative_error": relative_error}
         for name, data in exports:
             disk_path(Path(output) / name).write_bytes(data)
+        result.update(bounds)
     except Exception as error:
         print(f"CAD comparison failed: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
         result.update(status="failed", missing_volume_mm3=None, excess_volume_mm3=None,
@@ -250,7 +289,7 @@ def compare_models(baseline, current, baseline_summary, current_summary, output)
     return result
 
 
-def inspect(source: str | Path, output: str | Path, baseline: str | Path | None = None):
+def inspect(source: str | Path, output: str | Path, baseline: str | Path | None = None, checks=None, anchors=None):
     output = Path(output)
     disk_path(output).mkdir(parents=True, exist_ok=True)
     if any(disk_path(output / name).exists() for name in
@@ -258,9 +297,19 @@ def inspect(source: str | Path, output: str | Path, baseline: str | Path | None 
         raise FileExistsError("Inspection output already exists; use a new output directory")
     metadata, model = load_step(source)
     summary = summarize_model(model, units_confirmed=bool(metadata["input_units"]))
+    if anchors is not None:
+        from feature_checks import locate_anchors
+        if not summary["material_valid"] or not metadata["input_units"]:
+            raise ValueError("Cannot verify relations without a valid solid and units")
+        points = locate_anchors(model.root, anchors)
+        disk_path(output / "anchors-out.json").write_text(json.dumps(points, allow_nan=False), encoding="utf8")
     result = {"schema_version": 1, "method": "occt-brep-v1",
               "units": {"length": "mm", "area": "mm2", "volume": "mm3"},
               "source": metadata, "summary": summary}
+    if checks is not None:
+        from feature_checks import inspect_features
+        result["features"] = inspect_features(_shapes(model.root, TopAbs_FACE), _bbox, checks,
+                                              summary["material_valid"] and bool(metadata["input_units"]), model.root)
     if baseline is not None:
         baseline_metadata, baseline_model = load_step(baseline)
         baseline_summary = summarize_model(baseline_model, units_confirmed=bool(baseline_metadata["input_units"]))
@@ -275,8 +324,12 @@ def main():
     parser.add_argument("source")
     parser.add_argument("--output", required=True)
     parser.add_argument("--baseline")
+    parser.add_argument("--checks")
+    parser.add_argument("--anchors")
     args = parser.parse_args()
-    inspect(args.source, args.output, args.baseline)
+    checks = json.loads(disk_path(args.checks).read_text(encoding="utf8")) if args.checks else None
+    anchors = json.loads(disk_path(args.anchors).read_text(encoding="utf8")) if args.anchors else None
+    inspect(args.source, args.output, args.baseline, checks, anchors)
     print("CAD inspection complete: inspection.json", flush=True)
 
 
