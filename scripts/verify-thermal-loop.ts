@@ -16,7 +16,8 @@ const store=new Store(root);await store.init();const history=new History(store),
 const builds=new Builds(store,history,events),thermal=new Thermal(store,history,events),parameters=new Parameters(store,history);
 const project=await store.createProject('建模与热仿真联调 · 铝板 8mm / 12mm');
 console.log('DEMO_PROJECT='+project.id);
-const {source}=await parameters.template(project.id);
+const source='models/plate/plate.py';await fs.mkdir(path.join(store.workspace(project.id),'models/plate'),{recursive:true});
+for(const file of ['plate.py','plate.parameters.json'])await fs.copyFile(new URL(`./fixtures/thermal-loop/${file}`,import.meta.url),path.join(store.workspace(project.id),'models/plate',file));
 const config={name:'顶部 5W · 60秒 · 铝板示例',base_material:{name:'Aluminum example',k:205,rho:2700,cp:900},analysis_mode:'transient',initial_C:25,ambient_C:25,default_h:10,duration_s:60,dt_s:2,save_s:10,mesh_size_m:.006,air_gap_enabled:false,heat_sources:[{name:'Top heater',power_W:5,start_s:0,end_s:60,selector:'+z'}]};
 const rows:unknown[]=[];
 try{

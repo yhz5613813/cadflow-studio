@@ -1,0 +1,7 @@
+.optimization-table-wrap{overflow:auto}
+.optimization-table{width:100%;border-collapse:collapse;font-size:12px}
+.optimization-table th,.optimization-table td{text-align:left;padding:4px 6px;border-bottom:1px solid var(--embed-border,#d9dde4);vertical-align:top}
+.optimization-table th{font-weight:500;white-space:nowrap}
+.optimization-table tr.active td{background:var(--embed-active,#e9edf3)}
+.optimization-viewport{position:relative;height:260px}
+.optimization-viewport>.viewport{height:100%}

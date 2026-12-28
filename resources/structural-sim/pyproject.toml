@@ -11,5 +11,3 @@ structural-sim = "structural_sim.__main__:main"
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["structural_sim*", "strength*", "forge*"]
-[tool.setuptools.package-data]
-structural_sim = ["*.json", "presentation/*.png"]

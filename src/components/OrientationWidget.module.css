@@ -1,0 +1,56 @@
+/* Keep axis-widget as the workbench's comparison and annotation placement anchor. */
+:global(.viewport) :global(.axis-widget).widget {
+  width: 116px;
+  height: 144px;
+  transform: none;
+  color: var(--wb-text, #334155);
+  pointer-events: none;
+}
+
+.widget svg { display: block; width: 116px; height: 116px; fill: currentColor; }
+.widget [data-axis="X"] { --ink: #9f3729; --fill: #f8d9d3; }
+.widget [data-axis="Y"] { --ink: #27662e; --fill: #d6edd2; }
+.widget [data-axis="Z"] { --ink: #235c93; --fill: #d3e7fa; }
+.widget line { stroke: var(--ink); stroke-width: 2; }
+.widget line[data-negative="true"] { stroke-dasharray: 3 2; }
+:global([data-theme="dark"]) .widget line { stroke: var(--fill); }
+
+.widget button[data-axis], .widget button.iso {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  translate: -50% -50%;
+  border: 1px solid var(--ink, var(--wb-line, #c7cdd2));
+  border-radius: 50%;
+  color: var(--ink, inherit);
+  background: var(--fill, var(--card, #fff));
+  font: 500 12px/1 system-ui, sans-serif;
+  pointer-events: auto;
+}
+.widget button[data-negative="true"] { background: #fff; }
+.widget button.iso { top: 130px; left: 50%; width: 58px; border-radius: 12px; }
+.widget button[aria-pressed="true"] { box-shadow: 0 0 0 1px var(--card, white), 0 0 0 3px currentColor; }
+.widget button:is(:hover, :focus-visible) { outline: 2px solid currentColor; outline-offset: 2px; }
+.widget > span {
+  position: absolute;
+  display: none;
+  bottom: 40%;
+  right: 100%;
+  width: max-content;
+  max-width: 200px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--card, #fff);
+  box-shadow: var(--card-shadow, 0 2px 6px #0002);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.widget button:hover + span, .widget:not(:has(button:hover)) button:focus-visible + span { display: block; }
+
+@container stage (max-width: 640px) {
+  :global(.viewport) :global(.axis-widget).widget { bottom: calc(48px + var(--gap)); }
+}

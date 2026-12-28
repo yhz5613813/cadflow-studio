@@ -1,7 +1,7 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["simplecadapi"]
-# [tool.simplecadapi]
+# dependencies = ["cadflow"]
+# [tool.castudio]
 # id = "castudio-stiffened-cylinder"
 # revision = "1.0.0"
 # ///
@@ -11,8 +11,7 @@ app = marimo.App(width="medium")
 
 with app.setup:
     import math
-    import simplecadapi as scad
-    from parametric_common import bind_boundaries
+    import cadflow as cad
 
 
 @app.cell
@@ -48,15 +47,15 @@ def _():
 @app.cell
 def _(DIAMETER, HEIGHT, SKIN):
     # ---- feature: 筒皮 (build) ----
-    envelope = scad.make_cylinder_rsolid(DIAMETER/2, HEIGHT)
-    skin = scad.cut_rsolid(envelope, scad.make_cylinder_rsolid(DIAMETER/2-SKIN, HEIGHT))
+    envelope = cad.make_cylinder_rsolid(DIAMETER/2, HEIGHT)
+    skin = cad.cut_rsolid(envelope, cad.make_cylinder_rsolid(DIAMETER/2-SKIN, HEIGHT))
     return envelope, skin
 
 
 @app.cell
 def _(DIAMETER, FLANGE_WIDTH, FLANGE_THICKNESS):
     # ---- feature: 翻边毛坯 (build) ----
-    flange_blank = scad.cut_rsolid(scad.make_cylinder_rsolid(DIAMETER/2, FLANGE_THICKNESS), scad.make_cylinder_rsolid(DIAMETER/2-FLANGE_WIDTH, FLANGE_THICKNESS))
+    flange_blank = cad.cut_rsolid(cad.make_cylinder_rsolid(DIAMETER/2, FLANGE_THICKNESS), cad.make_cylinder_rsolid(DIAMETER/2-FLANGE_WIDTH, FLANGE_THICKNESS))
     return (flange_blank,)
 
 
@@ -68,15 +67,15 @@ def _(flange_blank, DIAMETER, FLANGE_WIDTH, FLANGE_THICKNESS, HOLE_COUNT, HOLE_D
     flange = flange_blank
     for _i in range(HOLE_COUNT):
         _a = math.tau*_i/HOLE_COUNT
-        _tool = scad.make_cylinder_rsolid(HOLE_DIAMETER/2, FLANGE_THICKNESS+2, bottom_face_center=(BOLT_CIRCLE/2*math.cos(_a), BOLT_CIRCLE/2*math.sin(_a), -1))
-        flange = scad.cut_rsolid(flange, _tool)
+        _tool = cad.make_cylinder_rsolid(HOLE_DIAMETER/2, FLANGE_THICKNESS+2, bottom_face_center=(BOLT_CIRCLE/2*math.cos(_a), BOLT_CIRCLE/2*math.sin(_a), -1))
+        flange = cad.cut_rsolid(flange, _tool)
     return (flange,)
 
 
 @app.cell
 def _(skin, flange, HEIGHT, FLANGE_THICKNESS):
     # ---- feature: 两端框 (add) ----
-    framed = scad.union_rsolid(scad.union_rsolid(skin, flange), scad.translate_shape(flange, (0, 0, HEIGHT-FLANGE_THICKNESS)))
+    framed = cad.union_rsolid(cad.union_rsolid(skin, flange), cad.translate_shape(flange, (0, 0, HEIGHT-FLANGE_THICKNESS)))
     return (framed,)
 
 
@@ -85,10 +84,10 @@ def _(framed, DIAMETER, HEIGHT, SKIN, FLANGE_THICKNESS, RIB_WIDTH, RIB_HEIGHT, L
     # ---- feature: 纵筋阵列 (add) ----
     _inner = DIAMETER/2-SKIN-RIB_HEIGHT
     _width = SKIN+RIB_HEIGHT
-    _rib = scad.make_box_rsolid(_width, RIB_WIDTH, HEIGHT-2*FLANGE_THICKNESS, bottom_face_center=(_inner+_width/2, 0, FLANGE_THICKNESS))
+    _rib = cad.make_box_rsolid(_width, RIB_WIDTH, HEIGHT-2*FLANGE_THICKNESS, bottom_face_center=(_inner+_width/2, 0, FLANGE_THICKNESS))
     longitudinal = framed
     for _i in range(LONGITUDINAL_COUNT):
-        longitudinal = scad.union_rsolid(longitudinal, scad.rotate_shape(_rib, 360*_i/LONGITUDINAL_COUNT))
+        longitudinal = cad.union_rsolid(longitudinal, cad.rotate_shape(_rib, 360*_i/LONGITUDINAL_COUNT))
     return (longitudinal,)
 
 
@@ -96,30 +95,22 @@ def _(framed, DIAMETER, HEIGHT, SKIN, FLANGE_THICKNESS, RIB_WIDTH, RIB_HEIGHT, L
 def _(longitudinal, DIAMETER, HEIGHT, SKIN, FLANGE_THICKNESS, RIB_WIDTH, RIB_HEIGHT, RING_COUNT):
     # ---- feature: 环筋阵列 (add) ----
     rings = longitudinal
-    _ring = scad.cut_rsolid(scad.make_cylinder_rsolid(DIAMETER/2-SKIN+0.5, RIB_WIDTH), scad.make_cylinder_rsolid(DIAMETER/2-SKIN-RIB_HEIGHT, RIB_WIDTH))
+    _ring = cad.cut_rsolid(cad.make_cylinder_rsolid(DIAMETER/2-SKIN+0.5, RIB_WIDTH), cad.make_cylinder_rsolid(DIAMETER/2-SKIN-RIB_HEIGHT, RIB_WIDTH))
     for _i in range(1, RING_COUNT+1):
         _z = FLANGE_THICKNESS+(HEIGHT-2*FLANGE_THICKNESS)*_i/(RING_COUNT+1)-RIB_WIDTH/2
-        rings = scad.union_rsolid(rings, scad.translate_shape(_ring, (0, 0, _z)))
+        rings = cad.union_rsolid(rings, cad.translate_shape(_ring, (0, 0, _z)))
     return (rings,)
 
 
 @app.cell
 def _(rings, envelope):
     # ---- feature: 外径精确裁切 (intersect) ----
-    trimmed = scad.intersect_rsolid(rings, envelope)
-    return (trimmed,)
-
-
-@app.cell
-def _(trimmed, DIAMETER, HEIGHT, FLANGE_WIDTH, HOLE_COUNT, HOLE_DIAMETER):
-    # ---- feature: 仿真语义边界 (tag) ----
-    tagged = bind_boundaries(trimmed, DIAMETER/2, HEIGHT, FLANGE_WIDTH, HOLE_COUNT, HOLE_DIAMETER/2)
+    tagged = cad.intersect_rsolid(rings, envelope)
     return (tagged,)
-
 
 @app.cell
 def _(tagged):
-    cylinder = scad.Part(part_id=scad.notebook_id(), body=tagged)
+    cylinder = cad.Part(part_id="castudio-stiffened-cylinder", body=tagged)
     return (cylinder,)
 
 

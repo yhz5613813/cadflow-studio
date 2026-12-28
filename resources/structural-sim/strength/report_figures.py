@@ -1,5 +1,6 @@
 """Offline raster figures from actual FE surfaces and contact quadrature data."""
 from pathlib import Path
+import os
 from functools import lru_cache
 
 import h5py
@@ -15,19 +16,35 @@ MUTED = INK
 W, H = 1600, 1080
 
 
+class ReportFontError(RuntimeError):
+    pass
+
+
+def chinese_fonts(bold):
+    windows = Path(os.environ.get('WINDIR', 'C:/Windows')) / 'Fonts'
+    if bold:
+        yield windows / 'msyhbd.ttc'
+        yield windows / 'Dengb.ttf'
+        yield Path('/usr/share/fonts/truetype/noto/NotoSansSC-Bold.ttf')
+        yield Path('/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc')
+    for name in ('msyh.ttc', 'simhei.ttf', 'Deng.ttf', 'simsun.ttc'):
+        yield windows / name
+    yield Path('/usr/share/fonts/truetype/noto/NotoSansSC-Regular.ttf')
+    yield Path('/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc')
+    yield Path('/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc')
+    yield Path('/System/Library/Fonts/PingFang.ttc')
+
+
 @lru_cache(maxsize=32)
 def font(size=28, bold=False):
-    # Figure labels are Chinese; Latin-only fonts silently render missing glyphs.
-    paths = (['C:/Windows/Fonts/msyhbd.ttc',
-              '/usr/share/fonts/truetype/noto/NotoSansSC-Bold.ttf',
-              '/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc'] if bold else
-             ['C:/Windows/Fonts/msyh.ttc', 'C:/Windows/Fonts/simsun.ttc',
-              '/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',
-              '/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc'])
-    for path in paths:
-        if Path(path).exists():
+    for path in chinese_fonts(bold):
+        if not path.is_file():
+            continue
+        try:
             return ImageFont.truetype(path, max(38, round(size * 1.4)) * RENDER_SCALE)
-    raise RuntimeError('报告图表缺少中文字体，请安装微软雅黑、宋体或 Noto Sans CJK。')
+        except OSError:
+            continue
+    raise ReportFontError('求解结果已保存。缺少可用的中文字体，无法生成 PDF 报告；请安装微软雅黑、黑体、等线或 Noto Sans CJK。')
 
 
 def color(value):

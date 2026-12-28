@@ -297,5 +297,5 @@ def run_job(folder):
     write_json(folder/'timings.json',timing);write_json(folder/'summary.json',summary)
     import zipfile
     with zipfile.ZipFile(folder/'result.zip','a',compression=zipfile.ZIP_DEFLATED) as z:z.write(folder/'timings.json','timings.json')
-    progress('completed','求解、结果校核与报告已完成')
+    progress('completed',summary.get('report_error','求解、结果校核与报告已完成'))
     return summary

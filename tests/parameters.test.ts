@@ -93,21 +93,18 @@ test('parameter changes during snapshot preparation abort before executing a scr
     await assert.rejects(() => fs.access(path.join(f.root, 'build-work', run.id, 'result.json')));
   } finally { await f.cleanup(); }
 });
-test('HTTP template and parameter editing are connected and new templates never overwrite existing files', async () => {
+test('HTTP parameter editing saves values and rejects stale hashes', async () => {
   const f = await fixture(), { app, builds } = await createApp(f.root), server = createServer(app);
   await new Promise<void>(r => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/projects/${f.id}`;
   const send = (url: string, method: string, body: unknown) => fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
   try {
-    const first = await send(`${base}/templates/plate`, 'POST', {}); assert.equal(first.status, 201);
-    const { source } = await first.json();
+    const source = 'model.py';
     const params = await fetch(`${base}/parameters?source=${encodeURIComponent(source)}`).then(r => r.json());
-    const changed = await send(`${base}/parameters`, 'PUT', { source, hash: params.hash, values: { width: 100, height: 60, thickness: 6, hole_diameter: 20 } }); assert.equal(changed.status, 200);
+    const changed = await send(`${base}/parameters`, 'PUT', { source, hash: params.hash, values: { width: 100, hole: 12, count: 4 } }); assert.equal(changed.status, 200);
     assert.equal((await changed.json()).document.parameters[0].value, 100);
     assert.equal((await send(`${base}/parameters`, 'PUT', { source, hash: params.hash, values: {} })).status, 409);
-    const second = await send(`${base}/templates/plate`, 'POST', {}); assert.notEqual((await second.json()).source, source);
     assert.equal((await f.parameters.read(f.id, source)).document?.parameters[0].value, 100);
-    assert.match(await fs.readFile(path.join(f.workspace, source), 'utf8'), /with_suffix\('\.parameters.json'\)/);
     const other = await f.store.createProject('Other'); assert.equal((await fetch(base.replace(f.id, other.id) + `/parameters?source=${encodeURIComponent(source)}`)).status, 404);
   } finally { await builds.dispose(); server.closeAllConnections(); await new Promise<void>(r => server.close(() => r())); await f.cleanup(); }
 });

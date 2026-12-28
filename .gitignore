@@ -17,5 +17,3 @@ __marimo__/
 resources/structural-sim/data/
 .env.*
 !.env.example
-resources/simplecadapi/src/simplecadapi/editor/webui/
-resources/simplecadapi/examples/**/session_transcript.md

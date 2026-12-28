@@ -1,87 +1,81 @@
-import {useEffect,useState,useRef} from 'react';
-import './StructuralPanel.css';
-import { chooseStructuralSource } from '../scene/structural-source';
-import * as THREE from 'three';
-import {OrbitControls} from 'three/examples/jsm/controls/OrbitControls.js';
+import {useEffect,useMemo,useState,useRef} from 'react';
+import {Activity,Box,LoaderCircle} from 'lucide-react';
+import {Empty,Step,Steps,type StepState} from './Steps';
+import {Numeric} from './Numeric';
+import {StageCard,StageRows,StageStatus} from './Stage';
+import {SurfaceProbe} from './SurfaceProbe';
+import {fileLabel} from './FilePanel';
+import {tr} from '../../shared/i18n';
 import type {Artifact} from '../../shared/types';
+import {SolidCaseEditor,SolidResult,initialSolidRows,type SolidRow} from './SolidStructural';
 async function request(url:string,method='GET',body?:unknown){const r=await fetch(url,{method,headers:{'Content-Type':'application/json'},body:body===undefined?undefined:JSON.stringify(body)});const j=await r.json();if(!r.ok)throw Error(j.error||r.statusText);return j;}
-function FieldView({url,field,factor,section}:{url:string;field:string;factor:number;section:boolean}){
- const host=useRef<HTMLDivElement>(null);
- useEffect(()=>{let disposed=false,renderer:THREE.WebGLRenderer|undefined,controls:OrbitControls|undefined,ro:ResizeObserver|undefined;let frame=0;const objects:THREE.Object3D[]=[];
-  void request(url).then(d=>{if(disposed||!host.current)return;const el=host.current,scene=new THREE.Scene();scene.background=new THREE.Color('#f2f4ee');
-   renderer=new THREE.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));el.appendChild(renderer.domElement);
-   const camera=new THREE.PerspectiveCamera(38,1,1,10000);camera.up.set(0,0,1);camera.position.set(1350,-1650,1200);
-   controls=new OrbitControls(camera,renderer.domElement);controls.target.set(0,0,250);controls.update();
-   const positions:number[]=[],colors:number[]=[];const color=new THREE.Color();
-   d.triangles.forEach((tri:number[],i:number)=>{const center=tri.reduce((a,n)=>a+d.points[n][1],0)/3;if(section&&center<0)return;
-    tri.forEach(n=>{const p=d.points[n],u=d.displacements[n];positions.push(...p.map((v:number,a:number)=>v+factor*u[a]));
-      const value=field==='mises'?d.element_mises[i]/d.maximum_mises:Math.hypot(...u)/d.maximum_displacement;color.setHSL((1-Math.min(1,Math.max(0,value)))*.67,1,.52);colors.push(color.r,color.g,color.b);});});
-   const geometry=new THREE.BufferGeometry();geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));geometry.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));geometry.computeVertexNormals();
-   const material=new THREE.MeshBasicMaterial({vertexColors:true,side:THREE.DoubleSide});const mesh=new THREE.Mesh(geometry,material);scene.add(mesh);objects.push(mesh);
-   const resize=()=>{if(!renderer)return;const w=el.clientWidth,h=el.clientHeight;renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix();};ro=new ResizeObserver(resize);ro.observe(el);resize();
-   const draw=()=>{if(disposed||!renderer)return;controls?.update();renderer.render(scene,camera);frame=requestAnimationFrame(draw);};draw();
-  }).catch(console.error);
-  return()=>{disposed=true;cancelAnimationFrame(frame);ro?.disconnect();controls?.dispose();objects.forEach(o=>{const m=o as THREE.Mesh;m.geometry?.dispose();(m.material as THREE.Material)?.dispose();});renderer?.dispose();host.current?.replaceChildren();};
- },[url,field,factor,section]);
- return <div ref={host} className="field-view"/>;
-}
-export function StructuralPanel({projectId,files,changed,initialSource,defaultSource,sourceRequest}:{projectId:string;files:Artifact[];changed:()=>Promise<void>;initialSource?:string;defaultSource?:string;sourceRequest?:number}){
- const controlsRef=useRef<HTMLDetailsElement>(null);
- const sourceSelected=useRef(!!initialSource);
- const base='/api/projects/'+projectId;const [runs,setRuns]=useState<any[]>([]),[chosen,setChosen]=useState(''),[source,setSource]=useState(initialSource||defaultSource||''),[mesh,setMesh]=useState(24),[study,setStudy]=useState(true),[sizes,setSizes]=useState('32,24,18'),[resume,setResume]=useState(''),[reprocess,setReprocess]=useState(false),[fillDiagnostics,setFillDiagnostics]=useState(false),[force,setForce]=useState(2451662.5),[pressure,setPressure]=useState(.2),[error,setError]=useState(''),[working,setWorking]=useState(false),[build,setBuild]=useState(''),[field,setField]=useState('mises'),[resultSize,setResultSize]=useState(''),[resultMode,setResultMode]=useState('nonlinear'),[factor,setFactor]=useState(0),[section,setSection]=useState(false);
- const run=runs.find(r=>r.id===chosen)||runs[0],steps=files.filter(f=>/\.step$/i.test(f.name)&&!f.path.startsWith('structural/')&&!f.path.startsWith('studio/cad-inspections/'));
- useEffect(()=>{setSource(current=>chooseStructuralSource(files,current,defaultSource,sourceSelected.current));},[files,defaultSource]);
- useEffect(()=>{let live=true;const refresh=()=>request(base+'/structural').then(r=>{if(live)setRuns(r);}).catch(e=>{if(live)setError(e.message);});void refresh();const t=setInterval(refresh,2000);return()=>{live=false;clearInterval(t);};},[base]);
- useEffect(()=>{if(initialSource){sourceSelected.current=true;setSource(initialSource);if(controlsRef.current)controlsRef.current.open=true;}},[initialSource,sourceRequest]);
- useEffect(()=>{setResume('');setReprocess(false);setFillDiagnostics(false);},[source,sourceRequest]);
- const levels=run?.summary?.mesh_study?.levels;const selectedLevel=levels?.find((r:any)=>String(r.size_mm)===resultSize)||levels?.[levels.length-1];
- const result=selectedLevel?.[resultMode]||run?.summary;const resultPath=selectedLevel?`mesh-${selectedLevel.size_mm}/${resultMode}`:'static';
+const stateLabels=():Record<string,string>=>({queued:tr('排队中','Queued'),running:tr('计算中','Running'),succeeded:tr('已完成','Completed'),failed:tr('失败','Failed'),cancelled:tr('已取消','Cancelled'),interrupted:tr('已中断','Interrupted')});
+/** `currentModel` is the part's current model resolved to a STEP path when it has one; the page follows it whenever it changes, and says why when it is not a solver input. */
+export function StructuralPanel({projectId,partName,files,initialSource,sourceRequest,currentModel,active=true}:{projectId:string;partName:string;files:Artifact[];initialSource?:string;sourceRequest?:number;currentModel?:string;active?:boolean}){
+ const [step,setStep]=useState<1|2|3>(initialSource?2:1),runsSeen=useRef(false),followedRun=useRef('');
+ const sourceSelected=useRef(!!initialSource),followed=useRef(currentModel);
+ const [probe,setProbe]=useState(false);
+ const base='api/projects/'+projectId;const [runs,setRuns]=useState<any[]>([]),[chosen,setChosen]=useState(''),[source,setSource]=useState(initialSource||''),[youngs,setYoungs]=useState(70000),[poisson,setPoisson]=useState(.33),[error,setError]=useState(''),[working,setWorking]=useState(false);
+ const [density,setDensity]=useState(2700),[yieldMPa,setYield]=useState<number>(),[solidRows,setSolidRows]=useState<SolidRow[]>(initialSolidRows);
+ // Face ids belong to one STEP file, so another model starts a fresh case.
+ useEffect(()=>{setSolidRows(initialSolidRows());},[source]);
+ const run=runs.find(r=>r.id===chosen)||runs[0],steps=useMemo(()=>files.filter(f=>/\.(step|stp)$/i.test(f.name)&&!f.path.startsWith('structural/')&&!f.path.startsWith('studio/cad-inspections/')),[files]);
+ const materialError=!(youngs>0&&youngs<=1e6)?tr('弹性模量 E 应大于 0 且不超过 1000000 MPa',"Young's modulus E must be greater than 0 and at most 1000000 MPa"):!(poisson>=0&&poisson<.49)?tr('泊松比 ν 应大于等于 0 且小于 0.49',"Poisson's ratio ν must be at least 0 and less than 0.49"):!(density>0)?tr('密度应大于 0','Density must be greater than 0'):'';
+ // A newly opened model in 模型 overrides an earlier pick in this page.
+ useEffect(()=>{if(followed.current!==currentModel){followed.current=currentModel;sourceSelected.current=false;}if (!sourceSelected.current) setSource(currentModel ? steps.find(f=>f.path===currentModel)?.path || '' : steps[0]?.path || '');},[steps,currentModel]);
+ useEffect(()=>{if(!active)return;let live=true;const refresh=()=>request(base+'/structural').then(r=>{if(!live)return;setRuns(r);const solving=r.find((row:any)=>row.state==='running')?.id??'';if(!runsSeen.current){runsSeen.current=true;if(r.length&&!initialSource)setStep(3);}else if(solving&&solving!==followedRun.current){setChosen(solving);setStep(3);}followedRun.current=solving;}).catch(e=>{if(live)setError(e.message);});void refresh();const t=setInterval(refresh,2000);return()=>{live=false;clearInterval(t);};},[base,active]);
+ useEffect(()=>{if(initialSource){sourceSelected.current=true;setSource(initialSource);setStep(2);}},[initialSource,sourceRequest]);
  const file=(p:string,download=false)=>base+'/structural/'+run.id+'/file?path='+encodeURIComponent(p)+(download?'&download=1':'');
- const construct=async()=>{setWorking(true);setError('');try{const src=await fetch(base+'/file?path=build_model.py&text=1');if(!src.ok)throw Error('无法读取建模源码');const expectedSource=await src.text();const parameters=await request(base+'/parameters?source=build_model.py');let r=await request(base+'/builds','POST',{source:'build_model.py',expectedSource,expectedParameters:parameters.hash});setBuild('正在通过 CadFlow 构建筒体、翻边、孔与筋条');
-   while(['preparing','running'].includes(r.state)){await new Promise(ok=>setTimeout(ok,1500));r=await request(base+'/builds/'+r.id);}
-   if(r.state!=='succeeded')throw Error(r.error||r.log||'CAD 构建失败');const pub=await request(base+'/builds/'+r.id+'/publish','POST');sourceSelected.current=true;setSource(pub.path+'/cylinder.step');setBuild('CAD 已构建并保存：'+pub.path);await changed();
-  }catch(e){setError((e as Error).message);}finally{setWorking(false);}};
- const solve=async()=>{setWorking(true);setError('');try{const r=await request(base+'/structural','POST',{source,mesh_size_mm:mesh,axial_force_N:force,external_pressure_MPa:pressure,buckling:!study,mesh_study:study,reprocess_only:study&&reprocess,diagnostics_fill_missing:study&&reprocess&&fillDiagnostics,resume_run:resume||undefined,mesh_levels_mm:sizes.split(',').map(Number)});setChosen(r.id);setRuns(v=>[r,...v]);}catch(e){setError((e as Error).message);}finally{setWorking(false);}};
- return <div className="structural-panel">
- <p className="structural-intro">构建几何 · 设置载荷 · 检查收敛 · 生成报告</p>
- <div className="structural-layout">
- <details ref={controlsRef} className="structural-controls"><summary>分析设置与计算记录</summary><div className="structural-controls-body"><h3>几何与工况</h3><p>使用选中的圆柱模型；对象修改后需先重建并发布。</p>
- <button disabled={working||runs.some(r=>['queued','running'].includes(r.state))} onClick={()=>void construct()}>在 Studio 中构建 CAD</button><p>{build}</p>
- <h3>分析设置</h3><p><label><input type="checkbox" checked={study} onChange={e=>setStudy(e.target.checked)}/>几何非线性与网格收敛验证</label></p>{study&&<p><label>网格序列 mm<input value={sizes} onChange={e=>setSizes(e.target.value)}/></label></p>}<label>STEP 模型<select value={source} onChange={e=>{sourceSelected.current=true;setSource(e.target.value);}} style={{width:'100%'}}>{steps.map(f=><option key={f.path} value={f.path}>{f.path}</option>)}</select></label>
- <p><label>网格目标尺寸 mm <input type="number" min={12} max={60} value={mesh} onChange={e=>setMesh(+e.target.value)}/></label></p>
- <p><label>轴向总压力 N <input type="number" value={force} onChange={e=>setForce(+e.target.value)}/></label></p>
- <p><label>外压 MPa <input type="number" step={.01} value={pressure} onChange={e=>setPressure(+e.target.value)}/></label></p>
- <p>固定下端框；上端面均布轴向总力。假设铝材 E＝70 GPa，ν＝0.33；一体连接，不作屈服合格判定。</p>
- <button disabled={working||!source||runs.some(r=>['queued','running'].includes(r.state))} onClick={()=>void solve()}>{study?(reprocess?(fillDiagnostics?'整理结果并补齐诊断':'重新生成云图与报告'):'运行非线性与网格验证'):'运行静力与屈曲分析'}</button>
- {run&&['queued','running'].includes(run.state)&&<button onClick={()=>void request(base+'/structural/'+run.id+'/cancel','POST')}>取消计算</button>}
- <p><label>复用已完成网格<select value={resume} onChange={e=>setResume(e.target.value)} style={{width:'100%'}}><option value="">不复用</option>{runs.filter(r=>!['queued','running'].includes(r.state)).map(r=><option key={r.id} value={r.id}>{r.id.slice(0,8)} · {r.state}</option>)}</select></label></p>{study&&<p><label><input type="checkbox" checked={reprocess} onChange={e=>setReprocess(e.target.checked)}/>仅重新生成云图与报告（保留原收敛状态）</label></p>}{study&&reprocess&&<p><label><input type="checkbox" checked={fillDiagnostics} onChange={e=>setFillDiagnostics(e.target.checked)}/>补算缺失的载荷诊断（主分析不重算）</label></p>}
- <p role="status">{run?.state==='queued'?'等待设计助手完成当前编辑后自动计算':run?.progress?.detail}</p>{error&&<p role="alert" style={{color:'#f48771'}}>{error}</p>}{run?.error&&<pre style={{whiteSpace:'pre-wrap'}}>{run.error}</pre>}
- </div></details><div className="structural-results"><div className="result-heading"><h3>结果与报告</h3><label>计算记录 <select aria-label="计算记录" value={run?.id||''} onChange={e=>setChosen(e.target.value)}>{runs.map(r=><option value={r.id} key={r.id}>{r.createdAt.slice(0,19)} · {r.state}</option>)}</select></label></div>{run && source && run.source !== source && <p className="assessment" role="status">当前显示的是其他几何版本的计算记录。运行分析后可查看新版本的结果。</p>}{run?.state==='succeeded'&&run.summary?<>{levels&&<p><label>结果网格 mm <select value={String(selectedLevel.size_mm)} onChange={e=>setResultSize(e.target.value)}>{levels.map((r:any)=><option key={r.size_mm} value={r.size_mm}>{r.size_mm}</option>)}</select></label>　<label>分析结果 <select value={resultMode} onChange={e=>setResultMode(e.target.value)}><option value="nonlinear">几何非线性</option><option value="linear">线性参考</option></select></label></p>}<div className="result-context"><span>{levels ? (resultMode === 'nonlinear' ? '几何非线性' : '线性参考') : '线性参考'}</span>{levels&&<span>载荷比例 {result.load_factor.toFixed(5)} · {result.full_load_reached ? '达到全载荷' : '最后收敛增量'}</span>}</div><div className="structural-metrics"><div><span>最大 Mises 应力</span><strong>{result.maximum_von_mises_MPa.toFixed(2)}<small>MPa</small></strong></div><div><span>最大总位移</span><strong>{result.maximum_displacement_mm.toFixed(3)}<small>mm</small></strong></div></div>
- <p>首阶正屈曲系数：{run.summary.buckling?.first_positive_factor?.toFixed(4)??'未计算'}　{run.summary.mesh_study&&result.assembled_balance_relative==null?'中面近似平衡残差':'力平衡残差'}：{result.balance_relative.toExponential(2)}</p>
- {run.summary.diagnosis&&<details><summary>高应力来源分析</summary>{run.summary.diagnosis.paragraphs.map((p:string,i:number)=><p key={i}>{p}</p>)}</details>}{run.summary.mesh_study&&<details className="convergence-details"><summary>网格收敛验证与载荷曲线</summary><h4>几何非线性网格验证</h4><p>当前云图载荷比例：{result.load_factor.toFixed(5)} · {result.full_load_reached?'达到全载荷':'仅最后收敛增量'}；轴压力 {(result.load.axial_force_N*result.load_factor/9806.65).toFixed(3)} 公吨力，外压 {(result.load.external_pressure_MPa*result.load_factor).toFixed(5)} MPa</p><table><thead><tr><th>网格 mm</th><th>载荷比例</th><th>位移 mm</th><th>Mises MPa</th><th>筒皮远场 MPa</th></tr></thead><tbody>{run.summary.mesh_study.levels.map((r:any)=><tr key={r.size_mm}><td>{r.size_mm}</td><td>{r.nonlinear.load_factor.toFixed(5)}</td><td>{r.nonlinear.maximum_displacement_mm.toFixed(3)}</td><td>{r.nonlinear.maximum_von_mises_MPa.toFixed(1)}</td><td>{r.nonlinear.bulk_skin_max_mises_MPa.toFixed(1)}</td></tr>)}</tbody></table><MeshChanges study={run.summary.mesh_study}/><CommonLoad study={run.summary.mesh_study}/><img alt="载荷位移与网格验证曲线" src={file('study.png')} style={{width:'100%'}}/></details>}<p className="assessment">{run.summary.assessment||'线弹性参考场；屈曲系数、应力适用性与收敛结果请查看报告。'}</p>
- <div className="field-controls"><select aria-label="云图变量" value={field} onChange={e=>setField(e.target.value)}><option value="mises">Mises 应力 MPa</option><option value="displacement">总位移 mm</option></select><label>变形倍率 <input type="number" min={0} max={30} value={factor} onChange={e=>setFactor(+e.target.value)} style={{width:58}}/></label><label><input type="checkbox" checked={section} onChange={e=>setSection(e.target.checked)}/>剖切查看内筋</label></div>
- <FieldView url={file(resultPath+'/display.json')} field={field} factor={factor} section={section}/>
- <div style={{height:10,background:'linear-gradient(to right,blue,cyan,lime,yellow,red)',marginTop:8}}/><p>0　—　{field==='mises'?result.maximum_von_mises_MPa.toFixed(2)+' MPa':result.maximum_displacement_mm.toFixed(3)+' mm'}{field==='mises'?'（各单元厚度方向积分点最大值）':'（节点总位移）'}</p>
- <div className="result-downloads"><a href={file('report.docx',true)}>下载 Word 报告</a><a href={file(resultPath+'/mises.png',true)}>应力云图</a><a href={file(resultPath+'/displacement.png',true)}>位移云图</a><a href={file(resultPath+'/analysis.inp',true)}>求解输入文件</a></div>
- </>:<p>构建模型后点击求解。计算完成后可旋转云图、剖切查看筋条，并下载报告。</p>}</div></div></div>;
-}
-
-
-function MeshChanges({study}:{study:any}) {
- const metrics=['maximum_displacement_mm','maximum_von_mises_MPa','bulk_skin_max_mises_MPa'];
- return <div><h4>相邻网格变化（非线性，同载荷）</h4>
- <p>判据：最后两级的三项变化均小于 {100*study.tolerance}%。载荷不同的结果不作收敛比较。</p>
- <table className="mesh-comparisons"><thead><tr><th>网格 mm</th><th>位移变化</th><th>峰值变化</th><th>远场变化</th></tr></thead>
- <tbody>{study.comparisons.map((c:any)=><tr key={c.to_mm}><td>{c.from_mm} → {c.to_mm}</td>
- {metrics.map(k=>{const v=c.nonlinear[k+'_relative_change'];return <td key={k}>{v==null?'载荷不同':(100*v).toFixed(2)+'%'}</td>;})}</tr>)}</tbody></table></div>;
-}
-
-function CommonLoad({study}:{study:any}) {
- if(study.common_load_factor==null||study.common_load_factor>=.99999)return null;
- const rows=study.common_load_levels,a=rows[rows.length-2],b=rows[rows.length-1];
- const change=(k:string)=>(100*Math.abs(a[k]-b[k])/Math.abs(b[k])).toFixed(2);
- return <div><h4>实际共同收敛载荷比较</h4><p>载荷比例 {study.common_load_factor.toFixed(5)}，仅使用实际收敛输出，不作插值。</p>
- <table className="common-load"><thead><tr><th>网格 mm</th><th>位移 mm</th><th>Mises MPa</th></tr></thead><tbody>
- {rows.map((r:any)=><tr key={r.size_mm}><td>{r.size_mm}</td><td>{r.maximum_displacement_mm.toFixed(3)}</td><td>{r.maximum_von_mises_MPa.toFixed(1)}</td></tr>)}</tbody></table>
- <p>最后两级位移变化 {change('maximum_displacement_mm')}%，峰值变化 {change('maximum_von_mises_MPa')}%。这不代表目标全载荷下全部指标已收敛。</p></div>;
+ const ready=!!source&&!materialError,computing=runs.some(r=>['queued','running'].includes(r.state));
+ const shown=step===3&&runs.length?3:step>=2&&ready?2:1;
+ const stepState=(n:1|2|3,enabled:boolean,complete:boolean):StepState=>n===shown?'current':!enabled?'locked':complete?'done':'open';
+ const blocked=!source?tr('先选择 STEP 模型','Select a STEP model first'):materialError;
+ const unsuitable=currentModel&&!source&&tr('当前模型没有可用的 STEP，请选择 STEP 模型。','The current model has no usable STEP file. Select a STEP model.');
+ const solidMaterial={young_modulus_Pa:youngs*1e6,poisson_ratio:poisson,density_kg_m3:density,...yieldMPa?{yield_strength_Pa:yieldMPa*1e6}:{}};
+ const solveSolid=async(loadCase:unknown)=>{setWorking(true);setError('');try{const r=await request(base+'/structural','POST',{analysis:'solid_static',source,case:loadCase});setChosen(r.id);setRuns(v=>[r,...v]);setStep(3);}catch(e){setError((e as Error).message);}finally{setWorking(false);}};
+ const solidRun=run?.analysis==='solid_static';
+ const firstLine=(text:string)=>text.split('\n').find(line=>line.trim())||text;
+ // Request failures belong to whichever step is on screen, so a retry from the result step reports there too.
+ const errorLine=error&&<p role="alert" className="form-error">{error}</p>;
+ const result=solidRun&&shown===3?run:undefined,summary=result?.state==='succeeded'?result.summary:undefined,stale=!!result&&!!source&&result.source!==source;
+ const [badge,tone]=!result?[tr('待计算','Not run'),undefined] as const:result.state==='queued'?[tr('排队中','Queued'),'busy'] as const:result.state==='running'?[tr('计算中','Running'),'busy'] as const:result.state!=='succeeded'?[stateLabels()[result.state]??result.state,'fail'] as const:stale?[tr('旧版结果','Outdated result'),undefined] as const:[tr('已完成','Completed'),'pass'] as const;
+ return <div className="structural-panel ui-stack">
+ {active&&<StageStatus tone={tone}>{badge}</StageStatus>}
+ {active&&<StageCard icon={<Activity/>} title={tr('结构分析','Structural analysis')} badge={badge} tone={tone}>{result?<>{tone==='busy'&&result.progress?.detail&&<p>{result.progress.detail}</p>}<StageRows rows={[
+  ...(!summary ? [[tr('模型','Model'),result.source.split('/').pop()] as const] : []),
+  [tr('最大等效应力','Max von Mises stress'),summary&&`${(summary.maximum_von_mises_Pa/1e6).toFixed(2)} MPa`],
+  [tr('最大位移','Max displacement'),summary&&(summary.maximum_displacement_m<1e-6?`${(summary.maximum_displacement_m*1e6).toPrecision(3)} µm`:`${(summary.maximum_displacement_m*1000).toFixed(3)} mm`)],
+  [tr('安全系数','Safety factor'),summary&&(summary.minimum_safety_factor!=null?summary.minimum_safety_factor.toFixed(2):tr('未计算','Not computed')),summary?.minimum_safety_factor!=null&&summary.minimum_safety_factor<1?'fail':undefined],
+ ]}/></>:<p>{blocked|| (shown===2?tr('选择固定面和受力面，设置载荷','Select fixed and loaded faces, then set loads'):tr('确认模型和材料属性','Confirm the model and material properties'))}</p>}</StageCard>}
+ <Steps label={tr('结构仿真步骤','Structural simulation steps')}>
+ <Step n={1} title={tr('模型与材料','Model and material')} state={stepState(1,true,ready)} summary={tr(`零件：${partName} · ${ready?`模型：${source.split('/').pop()} · E ${youngs} MPa · ν ${poisson}`:blocked}`,`Part: ${partName} · ${ready?`Model: ${source.split('/').pop()} · E ${youngs} MPa · ν ${poisson}`:blocked}`)} onOpen={()=>setStep(1)}>
+  {steps.length?<label className="ui-field">{tr('STEP 模型','STEP model')}<select value={source} onChange={e=>{sourceSelected.current=true;setSource(e.target.value);}}>{!source&&<option value="">{tr('选择 STEP 模型','Select STEP model')}</option>}{steps.map(f=><option key={f.path} value={f.path} title={f.path}>{steps.some(other=>other!==f&&other.name===f.name)?fileLabel(f):f.name}</option>)}</select></label>
+  :<Empty icon={<Box size={20}/>} text={tr('请导入或生成 STEP 模型','Import or generate a STEP model')}/>}
+  {steps.length>0&&unsuitable&&<p className="ui-hint warn" role="status">{unsuitable}</p>}
+  <div className="ui-grid"><Numeric required label={tr('弹性模量 E（MPa）',"Young's modulus E (MPa)")} min={1} max={1000000} step={1000} value={youngs} onCommit={v=>{if(v!==undefined)setYoungs(v);}}/><Numeric required label={tr('泊松比 ν（0 ≤ ν < 0.49）',"Poisson's ratio ν (0 ≤ ν < 0.49)")} min={0} max={0.49} value={poisson} onCommit={v=>{if(v!==undefined)setPoisson(v);}}/></div>
+  <div className="ui-grid"><Numeric required label={tr('密度（kg/m³）','Density (kg/m³)')} min={1} value={density} onCommit={v=>{if(v!==undefined)setDensity(v);}}/><Numeric label={tr('屈服强度（MPa，可选）','Yield strength (MPa, optional)')} min={0} value={yieldMPa} onCommit={setYield}/></div>
+  {materialError?<p role="alert" className="form-error">{materialError}</p>:<p className="ui-hint">{tr('默认铝合金。','Defaults to aluminum alloy. ')}{yieldMPa==null?tr('安全系数需屈服强度。','Safety factor needs yield strength.'):''}</p>}
+  {errorLine}
+  <div className="ui-actions"><button className="button primary" disabled={!ready} title={ready?undefined:blocked} onClick={()=>setStep(2)}>{tr('下一步','Next')}</button>{!ready&&<span className="ui-hint">{blocked}</span>}</div>
+ </Step>
+ <Step n={2} title={tr('约束、载荷与运行','Constraints, loads and run')} state={stepState(2,ready,runs.length>0)} summary={!ready?blocked:tr('在模型上选择固定面和受力面','Select fixed and loaded faces on the model')} onOpen={()=>setStep(2)}>
+  <SolidCaseEditor active={active} base={base} source={source} material={solidMaterial} disabled={working||!ready||computing} rows={solidRows} setRows={setSolidRows} onRun={c=>void solveSolid(c)}/>{computing&&<span className="ui-hint">{tr('已有计算在进行','A computation is already running')}</span>}{errorLine}
+ </Step>
+ <Step n={3} title={tr('结果','Results')} state={stepState(3,runs.length>0,false)} summary={run?`${stateLabels()[run.state]??run.state} · ${run.createdAt.slice(5,16).replace('T',' ')}`:tr('运行后查看应力与位移','Run to view stress and displacement')} onOpen={()=>setStep(3)}>
+  {solidRun&&run.state==='running'&&<div className="ui-actions" role="status"><LoaderCircle className="spin" size={14}/><span className="ui-hint">{run.progress?.detail||tr('正在计算','Computing')}</span><button className="text-button" onClick={()=>void request(base+'/structural/'+run.id+'/cancel','POST').catch(e=>setError((e as Error).message))}>{tr('取消','Cancel')}</button></div>}
+  {solidRun&&['failed','interrupted'].includes(run.state)&&<div className="ui-actions"><p role="alert" className="form-error">{tr('计算未完成：','Computation did not finish: ')}{firstLine(run.error||stateLabels()[run.state])}</p><button className="button" disabled={!ready} onClick={()=>setStep(2)}>{tr('修改设置后重试','Change settings and retry')}</button></div>}
+  {errorLine}
+  {solidRun&&source&&run.source!==source&&<p className="ui-hint warn" role="status">{tr('几何已变更，请重新计算','Geometry has changed; run again')}</p>}
+  {solidRun&&run.state==='succeeded'&&run.summary&&<>
+   <button className="button" aria-pressed={probe} onClick={()=>setProbe(!probe)}>{probe?tr('返回变形云图和报告','Back to deformed contour and report'):tr('表面取样 · 未变形网格','Surface probe · undeformed mesh')}</button>
+   {probe ? active&&<SurfaceProbe key={run.id} geometry={file('static/display.json')}/> : <SolidResult run={run} file={file} active={active}/>}
+  </>}
+  {run&&!solidRun&&<p className="ui-hint">{tr('不再支持此分析类型','This analysis type is no longer supported')}</p>}
+  <details className="ui-disclosure"><summary>{tr('高级','Advanced')}</summary><div className="ui-stack">
+   <label className="ui-field">{tr('计算记录','Run history')}<select aria-label={tr('计算记录','Run history')} value={run?.id||''} onChange={e=>setChosen(e.target.value)}>{runs.map(r=><option value={r.id} key={r.id}>{r.createdAt.slice(0,19).replace('T',' ')} · {stateLabels()[r.state]??r.state}</option>)}</select></label>
+   {solidRun&&run?.error&&<pre className="ui-log">{run.error}</pre>}
+  </div></details>
+ </Step>
+ </Steps>
+ </div>;
 }
